@@ -1,0 +1,60 @@
+# OpenKubes downstream: publish the KubeadmControlPlane controller of this branch (A1) as an unreleased candidate image.
+# Consumed only through an OKLab KCP lock that rebuilds /manager independently (REPRODUCED); the image is not signed.
+name: OpenKubes publish KCP candidate image
+
+on:
+  push:
+    branches: [openkubes/release-1.15]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'openkubes/cluster-api'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and publish linux/amd64 with BuildKit provenance
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain)"
+          IMAGE="ghcr.io/openkubes/kubeadm-control-plane-controller:git-${GITHUB_SHA:0:12}"
+          # Reproducible version stamp: commit time, explicit SemVer, clean tree.
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export GIT_VERSION="v1.15.1+openkubes.a1"
+          LDFLAGS="$(hack/scripts/release/version.sh)"
+          grep -q "gitCommit=${GITHUB_SHA}'" <<< "$LDFLAGS"
+          grep -q "gitTreeState=clean'" <<< "$LDFLAGS"
+          docker buildx build --platform linux/amd64 --provenance=mode=max --push \
+            --build-arg builder_image=docker.io/library/golang:1.26.12 \
+            --build-arg ARCH=amd64 \
+            --build-arg package=./controlplane/kubeadm \
+            --build-arg gcflags= \
+            --build-arg ldflags="$LDFLAGS" \
+            --label org.opencontainers.image.source=https://github.com/openkubes/cluster-api \
+            --label org.opencontainers.image.revision="${GITHUB_SHA}" \
+            -t "$IMAGE" -f Dockerfile .
+          DIGEST="$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')"
+          [[ "$DIGEST" == sha256:* ]]
+          {
+            echo "### KCP candidate image"
+            printf 'Immutable reference: `%s@%s`\n\n' "${IMAGE%:*}" "$DIGEST"
+            printf 'ldflags (base64): `%s`\n' "$(printf '%s' "$LDFLAGS" | base64 -w0)"
+          } >> "$GITHUB_STEP_SUMMARY"
