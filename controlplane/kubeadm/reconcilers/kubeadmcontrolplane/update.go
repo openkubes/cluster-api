@@ -229,7 +229,15 @@ func (r *Reconciler) inPlaceUpdateOrScaleUpControlPlane(ctx context.Context, con
 
 	// In-place update is only possible if the extensions can handle all changes in-place, don't affect availability
 	// (we are at minReplicas, so we cannot afford a Machine to become unavailable) and allow the UpdateInPlace operation.
-	if canUpdateMachineResult.canUpdateMachine && !canUpdateMachineResult.affectsAvailability && isOperationAllowed(canUpdateMachineResult.allowedOperations, runtimehooksv1.MachineUpdateOperationUpdateInPlace) {
+	//
+	// Exception: a control plane with a single replica cannot keep its availability during the rollout without
+	// scaling up an additional Machine, and maxSurge 0 is not allowed below 3 replicas. If the extensions do not allow
+	// the Replace operation, an in-place update that affects availability is the only way to roll out the changes:
+	// perform it instead of blocking the rollout forever. The Machine is still reported as affecting availability.
+	singleReplicaWithoutReplace := *controlPlane.KCP.Spec.Replicas == 1 &&
+		!isOperationAllowed(canUpdateMachineResult.allowedOperations, runtimehooksv1.MachineUpdateOperationReplace)
+	if canUpdateMachineResult.canUpdateMachine && (!canUpdateMachineResult.affectsAvailability || singleReplicaWithoutReplace) &&
+		isOperationAllowed(canUpdateMachineResult.allowedOperations, runtimehooksv1.MachineUpdateOperationUpdateInPlace) {
 		// Note: Requeue is not needed, changes to Machines trigger another reconcile.
 		return ctrl.Result{}, r.triggerInPlaceUpdate(ctx, controlPlane, machineToInPlaceUpdate, machineUpToDateResult, canUpdateMachineResult.affectsAvailability)
 	}

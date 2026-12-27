@@ -38,6 +38,9 @@ options like MaxSurge/MaxUnavailable. With this regard:
   - For control plane machines, if maxSurge is 1, a new machine must be created first, then as soon as there is 
     “buffer” for in-place, in-place update can proceed.
     - KCP will not use in-place in case it will detect that it can impact health of the control plane.
+    - Exception: a control plane with a single replica cannot create that buffer when the extensions do not allow
+      the `Replace` operation (maxSurge 0 requires at least 3 replicas). In this case KCP performs the in-place update
+      even if it affects availability, instead of blocking the rollout; the Machine is reported as unavailable while it is updated.
   - For workers machines, if maxUnavailable is 0, a new machine must be created first, then as soon as there
     is “buffer” for in-place, in-place update can proceed.
     - When in-place is possible, the system should try to in-place update as many machines as possible.
