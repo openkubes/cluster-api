@@ -1,17 +1,56 @@
-# OpenKubes downstream: publish the KubeadmControlPlane controller of this branch (A1) as an unreleased candidate image.
-# Consumed only through an OKLab KCP lock that rebuilds /manager independently (REPRODUCED); the image is not signed.
-name: OpenKubes publish KCP candidate image
+# OpenKubes downstream CI and founder-gated publication of the KubeadmControlPlane controller of this branch (A1).
+# test-kcp runs on every push and pull request to openkubes/release-1.15 (required by the branch ruleset). publish runs
+# only after test-kcp, only for a push to this branch, and only for the commit, run and attempt the founder approved in
+# the repository variables KCP_APPROVED_SOURCE_SHA, KCP_APPROVED_RUN_ID and KCP_APPROVED_RUN_ATTEMPT (the same gate as
+# BYOH publish-ghcr.yml). Approval: after a push run, set the variables to its commit, run id and the next attempt, then
+# re-run that run. The image is not signed; OKLab accepts it only through a KCP lock that rebuilds /manager
+# independently (REPRODUCED). A push trigger keeps the workflow on this branch (workflow_run would read the default
+# branch, the upstream mirror).
+name: OpenKubes CI and KCP publication
 
 on:
   push:
+    branches: [openkubes/release-1.15]
+  pull_request:
     branches: [openkubes/release-1.15]
 
 permissions:
   contents: read
 
 jobs:
+  test-kcp:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Calculate go version
+        id: vars
+        run: echo "go_version=$(make go-version)" >> "$GITHUB_OUTPUT"
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.vars.outputs.go_version }}
+      - name: Test the KubeadmControlPlane controller packages
+        run: |
+          set -euo pipefail
+          assets=$(make -s setup-envtest | sed -n 's/^KUBEBUILDER_ASSETS=//p')
+          test -n "$assets"
+          KUBEBUILDER_ASSETS="$assets" go test ./controlplane/kubeadm/...
+
   publish:
-    if: github.repository == 'openkubes/cluster-api'
+    needs: test-kcp
+    if: >-
+      ${{
+        github.repository == 'openkubes/cluster-api' &&
+        github.event_name == 'push' &&
+        github.ref == 'refs/heads/openkubes/release-1.15' &&
+        vars.KCP_APPROVED_SOURCE_SHA != '' &&
+        github.sha == vars.KCP_APPROVED_SOURCE_SHA &&
+        format('{0}', github.run_id) == vars.KCP_APPROVED_RUN_ID &&
+        format('{0}', github.run_attempt) == vars.KCP_APPROVED_RUN_ATTEMPT
+      }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -34,10 +73,12 @@ jobs:
       - name: Build and publish linux/amd64 with BuildKit provenance
         run: |
           set -euo pipefail
+          test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
           IMAGE="ghcr.io/openkubes/kubeadm-control-plane-controller:git-${GITHUB_SHA:0:12}"
           # Reproducible version stamp: commit time, explicit SemVer, clean tree.
-          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
           export GIT_VERSION="v1.15.1+openkubes.a1"
           LDFLAGS="$(hack/scripts/release/version.sh)"
           grep -q "gitCommit=${GITHUB_SHA}'" <<< "$LDFLAGS"
@@ -53,6 +94,7 @@ jobs:
             -t "$IMAGE" -f Dockerfile .
           DIGEST="$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')"
           [[ "$DIGEST" == sha256:* ]]
+          # shellcheck disable=SC2016 # literal Markdown backticks
           {
             echo "### KCP candidate image"
             printf 'Immutable reference: `%s@%s`\n\n' "${IMAGE%:*}" "$DIGEST"
