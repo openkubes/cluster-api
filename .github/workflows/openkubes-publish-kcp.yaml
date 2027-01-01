@@ -1,9 +1,9 @@
-# OpenKubes downstream CI and founder-gated publication of the KubeadmControlPlane controller of this branch (A1).
+# OpenKubes downstream CI and automatic publication of the KubeadmControlPlane controller of this branch (A1).
 # test-kcp runs on every push and pull request to openkubes/release-1.15 (required by the branch ruleset). publish runs
-# only after test-kcp, only for a push to this branch, and only for the commit, run and attempt the founder approved in
-# the repository variables KCP_APPROVED_SOURCE_SHA, KCP_APPROVED_RUN_ID and KCP_APPROVED_RUN_ATTEMPT (the same gate as
-# BYOH publish-ghcr.yml). Approval: after a push run, set the variables to its commit, run id and the next attempt, then
-# re-run that run. The image is not signed; OKLab accepts it only through a KCP lock that rebuilds /manager
+# automatically after a successful test-kcp, only for a push to this branch of openkubes/cluster-api, and never for a
+# pull request: every protected merge that passes test-kcp publishes git-<sha12> of its commit, with no manual approval.
+# A re-run of a push run publishes again and moves that tag; consumers pin the digest. The image is not signed; OKLab
+# accepts it only through a KCP lock that rebuilds /manager
 # independently (REPRODUCED). A push trigger keeps the workflow on this branch (workflow_run would read the default
 # branch, the upstream mirror).
 name: OpenKubes CI and KCP publication
@@ -45,11 +45,7 @@ jobs:
       ${{
         github.repository == 'openkubes/cluster-api' &&
         github.event_name == 'push' &&
-        github.ref == 'refs/heads/openkubes/release-1.15' &&
-        vars.KCP_APPROVED_SOURCE_SHA != '' &&
-        github.sha == vars.KCP_APPROVED_SOURCE_SHA &&
-        format('{0}', github.run_id) == vars.KCP_APPROVED_RUN_ID &&
-        format('{0}', github.run_attempt) == vars.KCP_APPROVED_RUN_ATTEMPT
+        github.ref == 'refs/heads/openkubes/release-1.15'
       }}
     runs-on: ubuntu-24.04
     permissions:
